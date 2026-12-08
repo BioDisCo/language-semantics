@@ -2,6 +2,8 @@
 
 `PythonFragment` extracts a named function from a Python source file using CPython’s AST parser. Lean evaluates the extracted syntax. A downstream theorem can state a property for every input in its domain. The package uses Lean 4.35.0 and requires `python3` on the build path.
 
+[Worked example: prove that a Python loop sums a range of integers.](example.md)
+
 ## Using the package
 
 Add this dependency to the downstream project's `lakefile.toml`, run `lake update pythonLean`, and commit both the lakefile and the generated `lake-manifest.json`. The tag names the release and the manifest fixes its exact Git commit. To upgrade, change the tag, run the same update command, and rebuild the proofs. The downstream project pins its Lean compiler separately in `lean-toolchain`.
@@ -14,7 +16,7 @@ rev = "python-lean-v0.1.0"
 subDir = "python-lean"
 ```
 
-In a proof file, `import PythonFragment` and use `pythonFromFile% "example.py" "list_length"`. The Python path is relative to that proof file. Register each Python source as a Lake `input_file` and list it in the proof library’s `needs` so edits trigger a rebuild. The [standalone example](examples/list-length/) includes the Python function, the theorem and the complete consumer lakefile.
+In a proof file, `import PythonFragment` and use `pythonFromFile% "example.py" "list_length"`. The Python path is relative to that proof file. Register each Python source as a Lake `input_file` and list it in the proof library’s `needs` so edits trigger a rebuild. The [minimal list-length example](examples/list-length/) includes the Python function, the theorem and the complete consumer lakefile.
 
 ## Language coverage
 
@@ -43,4 +45,4 @@ The proof assumes that extraction and the evaluation rules agree with Python on 
 
 ## Developing the library
 
-Run `lake build --wfail` and `python3 -m pytest tests` here, then run `lake build --wfail` in `examples/list-length/`. The Python tests require pytest. To extend the fragment, add the syntax, AST translation and evaluation rule together, then test the new behavior against CPython. Downstream projects supply the behavior of any external functions used in their proofs.
+Run `lake build --wfail` and `python3 -m pytest tests` here, then run `lake build --wfail` in both `examples/list-length/` and `examples/range-sum/`. The Python tests require pytest. To extend the fragment, add the syntax, AST translation and evaluation rule together, then test the new behavior against CPython. Downstream projects supply the behavior of any external functions used in their proofs.

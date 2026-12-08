@@ -23,3 +23,5 @@ jobs:
         working-directory: python-lean
       - run: lake build --wfail
         working-directory: python-lean/examples/list-length
+      - run: lake build --wfail
+        working-directory: python-lean/examples/range-sum
