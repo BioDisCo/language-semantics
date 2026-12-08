@@ -1,0 +1,43 @@
+# Python semantics in Lean
+
+`PythonFragment` extracts a named function from a Python source file using CPython’s AST parser. Lean evaluates the extracted syntax. A downstream theorem can state a property for every input in its domain. The package uses Lean 4.35.0 and requires `python3` on the build path.
+
+## Using the package
+
+Add this dependency to the downstream project's `lakefile.toml`, run `lake update`, and commit the generated `lake-manifest.json` to pin the revision used by the proofs.
+
+```toml
+[[require]]
+name = "pythonLean"
+git = "https://github.com/BioDisCo/language-semantics.git"
+rev = "main"
+subDir = "python-lean"
+```
+
+In a proof file, `import PythonFragment` and use `pythonFromFile% "example.py" "list_length"`. The Python path is relative to that proof file. Register each Python source as a Lake `input_file` and list it in the proof library’s `needs` so edits trigger a rebuild. The [standalone example](examples/list-length/) includes the Python function, the theorem and the complete consumer lakefile.
+
+## Language coverage
+
+| Module | What it defines |
+| --- | --- |
+| [Syntax](PythonFragment/Syntax.lean) | The expressions, statements and function bodies that a proof can inspect. |
+| [Runtime](PythonFragment/Runtime.lean) | Python values, local variables, and dictionary contents. |
+| [Dictionary](PythonFragment/Dictionary.lean) and [DictionaryLoop](PythonFragment/DictionaryLoop.lean) | Insertion order and the rule for copying dictionary entries to a record field. |
+| [Numeric](PythonFragment/Numeric.lean) | Nearest-even rounding and truncation toward zero on the exact value of a finite float. |
+| [Semantics](PythonFragment/Semantics.lean) | How expressions evaluate, statements update a frame, and a function returns its result. |
+| [SharedSet](PythonFragment/SharedSet.lean) | Evaluation of ordered calls with a single shared set of object identities. A local function captures its enclosing bindings, and `set.add` updates the caller’s set. |
+| [Generator](PythonFragment/Generator.lean) | Ordered callback calls and yield points in a generator with nested loops. The proof can inspect every finite prefix of a reporting schedule. |
+| [ForLoop](PythonFragment/ForLoop.lean) | A proof rule for a loop over a finite list. Prove an invariant for the empty prefix and show that executing one iteration preserves it. |
+| [Comprehension](PythonFragment/Comprehension.lean) | Evaluation of nested comprehensions over finite lists, dictionary keys and integer ranges. Each generator binds its target locally and evaluates its filters in order. A false filter skips that iteration. The expression fragment also supports identity comparison with `None`. |
+| [Extract](PythonFragment/Extract.lean) and [extract.py](PythonFragment/extract.py) | The Lean term `pythonFromFile%` reads a named function using CPython’s AST parser. The term `pythonDataclassFields%` reads the fields of a supported dataclass. The extractor maps supported AST nodes to the shared syntax and rejects unsupported nodes. |
+| [Cartesian](PythonFragment/Cartesian.lean) | Order of finite products used by comprehensions. |
+
+The extractor checks static name bindings before interpreting built-ins. The [differential tests](tests/test_fragment_names.py) compare accepted programs with CPython and check rejection when an imported or built-in name is shadowed.
+
+## Assumptions
+
+The proof assumes that extraction and the evaluation rules agree with Python on the stated input domain. The model assumes built-in argument types, unmodified built-ins and module bindings, and sufficient resources. Integers are exact. A finite float is represented by its exact rational value for the one-argument calls to `round` and `int`. Unit-scaling proofs opt into exact rational multiplication, division by nonzero scalars, and integer powers of positive scalars. This abstracts floating-point rounding, underflow and overflow. Formal unit products retain the exponents of each native unit generator. The printed form of a scalar is supplied by the caller. Nonfinite values, mutation of an imported dictionary and dynamic class hierarchies require further semantics.
+
+## Developing the library
+
+Run `lake build --wfail` and `python3 -m pytest tests` here, then run `lake build --wfail` in `examples/list-length/`. The Python tests require pytest. To extend the fragment, add the syntax, AST translation and evaluation rule together, then test the new behavior against CPython. Downstream projects supply the behavior of any external functions used in their proofs.

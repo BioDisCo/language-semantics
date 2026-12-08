@@ -1,0 +1,15 @@
+name = "listLengthExample"
+defaultTargets = ["LengthProof"]
+
+[[require]]
+name = "pythonLean"
+path = "../.."
+
+[[input_file]]
+name = "pythonSource"
+path = "example.py"
+text = true
+
+[[lean_lib]]
+name = "LengthProof"
+needs = ["pythonSource"]

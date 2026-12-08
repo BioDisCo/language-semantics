@@ -1,0 +1,12 @@
+name = "pythonLean"
+defaultTargets = ["PythonFragment"]
+
+[[input_file]]
+name = "pythonExtractor"
+path = "PythonFragment/extract.py"
+text = true
+
+[[lean_lib]]
+name = "PythonFragment"
+needs = ["pythonExtractor"]
+globs = ["PythonFragment", "PythonFragment.+"]
