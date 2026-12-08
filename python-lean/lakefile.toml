@@ -1,4 +1,5 @@
 name = "pythonLean"
+version = "0.1.0"
 defaultTargets = ["PythonFragment"]
 
 [[input_file]]

@@ -1,4 +1,4 @@
-import PythonFragment.Semantics
+import PythonFragment.Calls
 
 /-! Calls in this fragment can mutate one shared set of object identities.
 Frames contain references to the set; the store travels across recursive calls
@@ -10,43 +10,13 @@ abbrev V := Value String
 abbrev Action := StateT Members Option
 abbrev Dispatch := V → List V → Action V
 
-/-- Only expressions without calls may use the pure evaluator. -/
-def readOnly : Expr → Bool
-  | .var _ | .functionRef _ | .integer _ | .stringLit _ => true
-  | .attribute x _ | .isInstance x _ => readOnly x
-  | .equals x y | .lookup x y | .contains x y => readOnly x && readOnly y
-  | _ => false
-
-def expr (f : Frame String) (dispatch : Dispatch) : Expr → Action V
-  | .ite t a b => do
-    let .boolean cond ← expr f dispatch t | failure
-    if cond then expr f dispatch a else expr f dispatch b
-  | .invoke name args => do
-    let callee := (f.locals name).getD (.callable name)
-    let .list vs ← expr f dispatch args | failure
-    dispatch callee vs
-  | .method owner name => do
-    let obj ← expr f dispatch owner
-    let .object tag _ := obj | failure
-    dispatch (.callable (tag ++ "." ++ name)) [obj]
-  | .singleton x => do return .list [← expr f dispatch x]
-  | .concatLists a b => do
-    let .list xs ← expr f dispatch a | failure
-    let .list ys ← expr f dispatch b | failure
-    return .list (xs ++ ys)
-  | .formatValue x => do
-    let value ← expr f dispatch x
-    StateT.lift (eval (f.bind "value" value) (.formatValue (.var "value")))
-  | .joinStrings sep xs => do
-    let values ← expr f dispatch xs
-    StateT.lift (eval (f.bind "values" values) (.joinStrings sep (.var "values")))
-  | e => if readOnly e then StateT.lift (eval f e) else failure
+export PythonFragment.Calls (expr readOnly)
 
 def stmt (f : Frame String) (dispatch : Dispatch) : Stmt → Action Unit
   | .skip => pure ()
   | .seq first rest => do stmt f dispatch first; stmt f dispatch rest
   | .branch t yes no => do
-    let .boolean cond ← expr f dispatch t | failure
+    let cond ← StateT.lift (truthValue f (← expr f dispatch t))
     if cond then stmt f dispatch yes else stmt f dispatch no
   | .setAdd owner value => do
     let .setRef ← expr f dispatch owner | failure

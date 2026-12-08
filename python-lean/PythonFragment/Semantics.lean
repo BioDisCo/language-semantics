@@ -25,6 +25,23 @@ def textOf (f : Frame K) : Value K → Option String
   | .string k => f.globals.toText k
   | _ => none
 
+/-- Truth testing for built-in values with a known numeric value or size.
+Opaque objects and containers with only a lookup operation have no default here. -/
+@[simp] def truthValue (f : Frame K) : Value K → Option Bool
+  | .noneValue => some false
+  | .boolean b => some b
+  | .integer n => some (n != 0)
+  | .finiteFloat x => some (x != 0)
+  | .string k => (f.globals.toText k).map fun s => !s.isEmpty
+  | .pair .. | .callable _ => some true
+  | .list xs | .tuple xs => some (!xs.isEmpty)
+  | .range n => some (n != 0)
+  | .table rows => some (!rows.isEmpty)
+  | .dictionary d => some (!d.keys.isEmpty)
+  | .dictRef => some (!f.keys.isEmpty)
+  | .listRef => f.listValues.map fun xs => !xs.isEmpty
+  | _ => none
+
 /-- Numerical projection for the exact-arithmetic interpretation of finite scalars. -/
 def scalar : Value K → Option Rat
   | .finiteFloat x => some x
@@ -42,7 +59,7 @@ def runEnumerated (index value : String) (test body fallback : Frame K → Optio
   | [], _, f => fallback f
   | x :: xs, i, f => do
     let row := (f.bind index (.integer i)).bind value x
-    let .boolean matched ← test row | none
+    let matched ← test row >>= truthValue row
     if matched then body row else runEnumerated index value test body fallback xs (i + 1) row
 
 /-- Resolve a Python integer index, including negative indexing. -/
@@ -64,11 +81,11 @@ def eval [DecidableEq K] (f : Frame K) : Expr → Option (Value K)
   | .booleanLit b => return .boolean b
   | .floatRatio n d => return .finiteFloat (mkRat n d)
   | .noneLit => return .noneValue
-  | .logicalNot value => do
-    match ← eval f value with
-    | .list xs => return .boolean xs.isEmpty
-    | .boolean b => return .boolean (!b)
-    | _ => none
+  | .boolOp op left right => do
+    let value ← eval f left
+    if op.stops (← truthValue f value) then return value else eval f right
+  | .toBool value => return .boolean (← eval f value >>= truthValue f)
+  | .logicalNot value => return .boolean (!(← eval f value >>= truthValue f))
   | .above left right => do
     let x ← eval f left >>= scalar
     let y ← eval f right >>= scalar
@@ -325,10 +342,7 @@ def eval [DecidableEq K] (f : Frame K) : Expr → Option (Value K)
     | .intTableRef addr, .integer i => return .boolean (f.intTables addr i).isNone
     | _, _ => none
   | .ite t a b => do
-    match ← eval f t with
-    | .boolean cond => if cond then eval f a else eval f b
-    | .list xs => if xs.isEmpty then eval f b else eval f a
-    | _ => none
+    if ← eval f t >>= truthValue f then eval f a else eval f b
 
 /-- Each empty-list keyword creates a distinct list, and scalar keywords copy
 immutable values. The supported functions allocate at most one record. -/
@@ -391,7 +405,7 @@ def exec [DecidableEq K] (s : Stmt) (f : Frame K) : Option (Frame K) :=
     let .integer i ← eval f e | none
     return f.write key (old + i)
   | .branch t a b => do
-    let .boolean cond ← eval f t | none
+    let cond ← eval f t >>= truthValue f
     if cond then exec a f else exec b f
   | .loopItems key value table body => do
     let .table rows ← eval f table | none

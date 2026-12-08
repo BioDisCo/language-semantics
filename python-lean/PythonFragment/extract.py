@@ -174,11 +174,10 @@ def numeric_expr(node):  # noqa: PLR0911, PLR0912  # One translation per operato
         case ast.UnaryOp(op=ast.Not(), operand=value):
             return {"logicalNot": {"value": expr(value)}}
         case ast.BoolOp(op=ast.And() | ast.Or() as op, values=[*prefix, last]):
+            operator = "andOp" if isinstance(op, ast.And) else "orOp"
             result = expr(last)
-            for value in reversed(prefix):
-                test = expr(value)
-                yes, no = (result, test) if isinstance(op, ast.And) else (test, result)
-                result = {"ite": {"test": test, "yes": yes, "no": no}}
+            for operand in reversed(prefix):
+                result = {"boolOp": {"op": operator, "left": expr(operand), "right": result}}
             return result
         case ast.BinOp(left=a, op=ast.Mult(), right=b):
             return {"multiply": {"left": expr(a), "right": expr(b)}}
@@ -425,6 +424,12 @@ def expr(node):  # noqa: PLR0911, PLR0912  # Each supported expression maps to o
             type(n) is int
         ):
             return {"integer": {"value": -n}}
+        case ast.Call(func=ast.Name(id="bool"), args=[], keywords=[]):
+            return {"booleanLit": {"value": False}}
+        case ast.Call(func=ast.Name(id="bool"), args=[x], keywords=[]):
+            return {"toBool": {"value": expr(x)}}
+        case ast.Call(func=ast.Name(id="bool")):
+            raise unsupported(node)
         case ast.Call(func=ast.Name(id="round"), args=[x], keywords=[]):
             return {"roundInt": {"arg": expr(x)}}
         case ast.Call(func=ast.Name(id="int"), args=[x], keywords=[]):
@@ -624,6 +629,7 @@ def parse_module(path):
 
 # Names whose Python behavior is implemented directly by a fragment instruction.
 MODELED_BUILTINS = {
+    "bool",
     "dict",
     "enumerate",
     "int",

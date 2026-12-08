@@ -7,6 +7,15 @@ namespace PythonFragment
 
 open Lean (FromJson ToExpr)
 
+inductive BoolOp where
+  | andOp | orOp
+  deriving FromJson, ToExpr, Inhabited, DecidableEq
+
+/-- Whether this operand determines the result without evaluating the rest. -/
+@[simp] def BoolOp.stops : BoolOp → Bool → Bool
+  | .andOp, b => !b
+  | .orOp, b => b
+
 inductive Expr where
   | var (name : String)
   | functionRef (name : String)
@@ -15,6 +24,8 @@ inductive Expr where
   | stringLit (text : String)
   | floatRatio (numerator : Int) (denominator : Nat)
   | noneLit
+  | boolOp (op : BoolOp) (left right : Expr)
+  | toBool (value : Expr)
   | logicalNot (value : Expr)
   | above (left right : Expr)
   | lessThan (left right : Expr)
