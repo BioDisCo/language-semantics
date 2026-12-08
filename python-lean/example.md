@@ -16,11 +16,34 @@ def f(x: int) -> int:
     return total
 ```
 
+## From Python source to a Lean value
+
+1. **CPython parses the source.** When Lean encounters `pythonFromFile% "example.py" "f"`, it runs the package’s extractor on the [Python source](examples/range-sum/example.py). The extractor calls `ast.parse` on the file. CPython produces an abstract syntax tree (AST) for the module. For instance, the loop is a `For` node whose iterable is a `Call` to `range`.
+2. **The extractor translates the tree.** It selects `f` and translates supported Python nodes into the fragment’s syntax. Here, `For` becomes `loop`, the call to `range(x)` becomes `rangeTo`, and the final `return total` supplies the function’s result expression. The extractor sends this tree to Lean as JSON. [Python extractor](PythonFragment/extract.py)
+3. **Lean embeds the tree as `sumFn`.** The elaborator decodes the JSON into a value of type `PythonFragment.Function`. The theorem reasons about `call sumFn` using the fragment’s evaluation rules. Its connection to Python assumes that parsing, translation and those rules faithfully represent the supported Python operations. [Lean elaborator](PythonFragment/Extract.lean) · [Evaluation rules](PythonFragment/Semantics.lean)
+
+The diagram shows the body and result of the extracted function. Its parameter is `x`.
+
+```mermaid
+flowchart TD
+    fn["sumFn"] -->|body| seq["seq"]
+    fn -->|result| result["var total"]
+    seq -->|first| init["assign total"]
+    init --> zero["integer 0"]
+    seq -->|rest| loop["loop i"]
+    loop -->|iter| rng["rangeTo"]
+    rng --> x["var x"]
+    loop -->|body| update["assign total"]
+    update --> add["add"]
+    add -->|left| total["var total"]
+    add -->|right| i["var i"]
+```
+
 ## The proof
 
 We use the **loop invariant** that after $k$ iterations, `total` equals $\sum_{0 \le i < k} i$. Initially $k=0$ and `total` is the empty sum. If another iteration runs, its index is $k$, so the assignment adds exactly the next term. The loop ends after $\max(0,x)$ iterations, when the invariant gives the claimed return value.
 
-Lean reads the [Python source](examples/range-sum/example.py) with `pythonFromFile%`. In the theorem below, `List.range x.toNat` lists the indices in the sum, and `.map Prod.fst` selects the return value.
+In the theorem below, `List.range x.toNat` lists the indices in the sum, and `.map Prod.fst` selects the return value.
 
 ```lean
 import PythonFragment
