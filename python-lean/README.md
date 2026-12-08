@@ -12,7 +12,7 @@ Add this dependency to the downstream project's `lakefile.toml`, run `lake updat
 [[require]]
 name = "pythonLean"
 git = "https://github.com/BioDisCo/language-semantics.git"
-rev = "python-lean-v0.2.0"
+rev = "python-lean-v0.3.0"
 subDir = "python-lean"
 ```
 
@@ -35,6 +35,15 @@ def bf16Globals : Globals String :=
 * `.exact` computes over exact rational inputs. For addition, subtraction, multiplication and defined division this gives the real-arithmetic result on those inputs. Python integers use unbounded integer arithmetic in all profiles. In a project upgrading from 0.1, replace `exactArithmetic := true` with `arithmetic := .exact`.
 * The finite binary profiles round each basic operation to nearest, ties to even, including subnormal results. Precision counts the leading significand bit. Choose the format of the numerical backend being verified. Direct floating scalar arguments are converted on entry. Supply representable float values inside containers, opaque objects and external callbacks. The model identifies the two signed zeros and returns no result on overflow or division by zero. NaNs, infinities and floating-point powers are outside the finite profiles. Source float literals start from the binary64 value parsed by CPython. [Format parameters](https://bpb-us-e1.wpmucdn.com/wp.nyu.edu/dist/8/24616/files/2024/01/RevisedBookForStudentsJan24.pdf#page=27)
 * For a homogeneous scalar function over **arbitrary reals**, extract it with `pythonProtectedFromFile%`. Pass `Protected.Operations.exactField (fun q : Rat => (q : ℝ))` with Mathlib’s real field and classical decidability, or `Protected.Operations.finite .binary64` to interpret the same function on finite binary64 inputs. This interface supports local assignments and the four basic operations. For fixed-width integer code, `Protected.Operations.unsignedWord w` gives modular addition, subtraction and multiplication at any positive width `w`. A different carrier or arithmetic policy can supply literal conversion and the four operations via `Protected.Operations.scalars`. [Source-linked examples](tests/CheckArithmetic.lean)
+
+### Proving rounding bounds
+
+For a binary format with precision `p`, let `y` be the finite result of rounding the exact rational `x`. The library proves two bounds on the implemented rounder.
+
+* `BinaryFormat.round_half_ulp` gives `|y − x| ≤ ulp(x) / 2` for every successful rounding, including at zero and in the subnormal range. Here one ulp is the spacing between adjacent values at the magnitude of the input.
+* `BinaryFormat.round_relative` gives `|y − x| ≤ |x| · 2⁻ᵖ` when `|x|` is at least the smallest positive normal value and the precision is positive. For binary64, `p = 53`.
+
+Use `Arithmetic.calculate_eq_round` for operations on converted floating operands and `Arithmetic.int_div_eq_round` for Python's true division of two integers. The [source-linked division proof](tests/CheckArithmetic.lean) applies the relative bound to `return x / y` for every integer pair in its domain. Python's built-in `abs(x)` is supported for integers, booleans and finite floats in the general evaluator. [Rounding lemmas](PythonFragment/Rounding.lean)
 
 ## Language coverage
 

@@ -442,6 +442,10 @@ def expr(node):  # noqa: PLR0911, PLR0912  # Each supported expression maps to o
             return {"toBool": {"value": expr(x)}}
         case ast.Call(func=ast.Name(id="bool")):
             raise unsupported(node)
+        case ast.Call(func=ast.Name(id="abs"), args=[x], keywords=[]):
+            return {"absolute": {"arg": expr(x)}}
+        case ast.Call(func=ast.Name(id="abs")):
+            raise unsupported(node)
         case ast.Call(func=ast.Name(id="round"), args=[x], keywords=[]):
             return {"roundInt": {"arg": expr(x)}}
         case ast.Call(func=ast.Name(id="int"), args=[x], keywords=[]):
@@ -646,6 +650,7 @@ def parse_module(path):
 
 # Names whose Python behavior is implemented directly by a fragment instruction.
 MODELED_BUILTINS = {
+    "abs",
     "bool",
     "dict",
     "enumerate",

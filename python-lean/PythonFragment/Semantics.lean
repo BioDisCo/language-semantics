@@ -321,6 +321,12 @@ def eval [DecidableEq K] (f : Frame K) : Expr → Option (Value K)
     | .dictionary d, .string k => return .integer (← d.lookup k)
     | .mapping lookup, .string k => return .identity (← lookup k)
     | _, _ => none
+  | .absolute a => do
+    match ← eval f a with
+    | .integer i => return .integer i.natAbs
+    | .finiteFloat x => return .finiteFloat x.abs
+    | .boolean b => return .integer (if b then 1 else 0)
+    | _ => none
   | .roundInt a => eval f a >>= integerConversion roundEven
   | .truncateInt a => eval f a >>= integerConversion truncateInt
   | .isNone a => do

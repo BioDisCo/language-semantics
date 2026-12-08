@@ -69,6 +69,7 @@ inductive Expr where
   | flatFor (name : String) (iter body : Expr)
   | pair (left right : Expr)
   | lookup (table key : Expr)
+  | absolute (arg : Expr)
   | roundInt (arg : Expr)
   | truncateInt (arg : Expr)
   | sameIdentity (left right : Expr)

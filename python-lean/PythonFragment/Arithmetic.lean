@@ -16,6 +16,15 @@ def binary16 : BinaryFormat := ⟨11, -14, 15⟩
 def binary32 : BinaryFormat := ⟨24, -126, 127⟩
 def binary64 : BinaryFormat := ⟨53, -1022, 1023⟩
 
+/-- Unbiased binary exponent of a positive rational. -/
+def exponentOf (magnitude : Rat) : Int :=
+  let estimate : Int := (magnitude.num.natAbs.log2 : Int) - magnitude.den.log2
+  if magnitude < (2 : Rat) ^ estimate then estimate - 1 else estimate
+
+/-- Distance between adjacent values in a binade, clamped to the subnormal spacing. -/
+def spacingAt (fmt : BinaryFormat) (exponent : Int) : Rat :=
+  (2 : Rat) ^ (max exponent fmt.minExponent - (fmt.precision - 1 : Nat))
+
 /-- Round the exact value once to the nearest representable finite number;
 ties select the even significand. Subnormals use the minimum normal spacing.
 Return none on overflow. Zero denotes either sign of zero. -/
@@ -23,10 +32,9 @@ def round (fmt : BinaryFormat) (x : Rat) : Option Rat := do
   guard (0 < fmt.precision ∧ fmt.minExponent ≤ fmt.maxExponent)
   if x = 0 then return 0
   let magnitude := if x < 0 then -x else x
-  let estimate : Int := (magnitude.num.natAbs.log2 : Int) - magnitude.den.log2
-  let exponent := if magnitude < (2 : Rat) ^ estimate then estimate - 1 else estimate
+  let exponent := exponentOf magnitude
   guard (exponent ≤ fmt.maxExponent)
-  let spacing := (2 : Rat) ^ (max exponent fmt.minExponent - (fmt.precision - 1 : Nat))
+  let spacing := fmt.spacingAt exponent
   let rounded := (roundEven (magnitude / spacing) : Rat) * spacing
   guard (rounded < (2 : Rat) ^ (fmt.maxExponent + 1))
   return if x < 0 then -rounded else rounded

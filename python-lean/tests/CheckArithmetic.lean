@@ -2,6 +2,7 @@ import PythonFragment
 
 open Lean PythonFragment
 
+private def magnitude := pythonFromFile% "fixtures/arithmetic.py" "magnitude"
 private def identityFn := pythonFromFile% "fixtures/arithmetic.py" "identity"
 private def scalarIdentity := pythonProtectedFromFile% "fixtures/arithmetic.py" "identity"
 private def plus := pythonFromFile% "fixtures/arithmetic.py" "add"
@@ -30,6 +31,33 @@ example (w : Nat) [NeZero w] (a b : BitVec w) :
 #guard ((call (K := String) identityFn [.finiteFloat (2^24 + 1)] {arithmetic := .binary32}).bind
     (fun p => scalar p.1)) == some ((2 : Rat)^24)
 
+example (n : Int) :
+    runValue (K := String) magnitude [.integer n] = some (.integer n.natAbs) := by rfl
+
+example (b : Bool) :
+    runValue (K := String) magnitude [.boolean b] = some (.integer (if b then 1 else 0)) := by rfl
+
+example (x : Rat) :
+    runValue (K := String) magnitude [.finiteFloat x] = some (.finiteFloat x.abs) := by rfl
+
+/-- A bound for the extracted Python division for every integer input pair
+whose exact quotient has normal magnitude and rounds to a finite result. -/
+example (fmt : BinaryFormat) (a b : Int) (nonzero : b ≠ 0) (result : Rat)
+    (precision : 0 < fmt.precision)
+    (normal : (2 : Rat) ^ fmt.minExponent ≤ ((a : Rat) / b).abs)
+    (success : (call (K := String) over [.integer a, .integer b]
+      {arithmetic := .binary fmt}).bind (fun p => scalar p.1) = some result) :
+    (a : Rat) / b - ((a : Rat) / b).abs * fmt.unitRoundoff ≤ result ∧
+    result ≤ (a : Rat) / b + ((a : Rat) / b).abs * fmt.unitRoundoff := by
+  apply BinaryFormat.round_relative precision normal
+  rw [← Arithmetic.int_div_eq_round fmt a b nonzero]
+  let f := initial (K := String) over [.integer a, .integer b] {arithmetic := .binary fmt}
+  have body : eval f over.result =
+      ((Arithmetic.binary fmt).calculate .div a b true).bind (fun x => some (.finiteFloat x)) := by rfl
+  change ((eval f over.result).bind (fun v => some (v, f))).bind _ = _ at success
+  rw [body] at success
+  cases h : (Arithmetic.binary fmt).calculate .div a b true <;> simp_all [scalar]
+
 structure Number where
   integer : Bool
   num : Int
@@ -48,7 +76,8 @@ private def runTrial (t : Trial) : Json := Id.run do
     | _ => {precision := 3, minExponent := -2, maxExponent := 3}
   let model := Arithmetic.binary format
   let fn := match t.operation with
-    | "add" => plus | "sub" => minus | "mul" => times | "div" => over | _ => cancel
+    | "add" => plus | "sub" => minus | "mul" => times | "div" => over
+    | "abs" => magnitude | _ => cancel
   let result : Option Rat := do
     let args : List (Value String) ← t.args.mapM fun v => do
       if v.integer then return Value.integer v.num

@@ -36,6 +36,20 @@ def test_module_shadow_is_rejected(tmp_path, declaration, expected):
         EXTRACT(module, "measure")
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        "def measure(abs, x): return abs(x)",
+        "abs = len\ndef measure(x): return abs(x)",
+        "def measure(x): return abs(x, x)",
+        "def measure(x): return abs(x=x)",
+    ],
+)
+def test_abs_requires_the_unshadowed_positional_builtin(source):
+    with pytest.raises(ValueError):
+        EXTRACT(ast.parse(source), "measure")
+
+
 def test_reassigned_product_is_rejected(tmp_path):
     source = """from itertools import product
 product = lambda *axes: [()]

@@ -76,6 +76,8 @@ def test_finite_arithmetic():
                 except (OverflowError, ZeroDivisionError, struct.error):
                     result = None
                 add(width, op, (a, b), result)
+        for value in (0, -(2**1100), -0.0, -tiny, -largest, largest):
+            add(width, "abs", (value,), abs(value))
         add(width, "cancel", (float(2**p),), 0)
     # A custom three-bit significand on the interval of normal exponents [-2, 3].
     add(0, "add", (4.0, 0.5), 4)

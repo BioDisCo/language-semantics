@@ -19,5 +19,9 @@ def cancel(x):
     return y - x
 
 
+def magnitude(x):
+    return abs(x)
+
+
 def identity(x):
     return x
