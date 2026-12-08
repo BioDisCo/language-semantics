@@ -1,5 +1,7 @@
 # Proving a Python loop in Lean
 
+We work in the **exact arithmetic fragment**. It models Python’s built-in `int` as an unbounded mathematical integer. Fixed-width machine arithmetic and its overflow behavior are outside the scope of this proof.
+
 We prove that for every $x \in \mathbb{Z}$, the following function terminates and returns the sum of the nonnegative integers strictly less than $x$.
 
 $$
