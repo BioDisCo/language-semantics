@@ -1,43 +1,11 @@
 import PythonFragment.Arithmetic
-import PythonFragment.Dictionary
+import PythonFragment.Heap
 
 /-! Runtime values and local storage. All local dictionary references share one
 mutable dictionary. A verified callee can return a fresh dictionary for read-only
 iteration. Local record references share the record allocated by the function. -/
 
 namespace PythonFragment
-
-/-- Keys can be abstract. String literals and joining require a concrete text encoding. -/
-inductive Value (K : Type) where
-  /-- Formal powers of the native unit generators, including their scales. -/
-  | unit (powers : String → Int)
-  | integer (i : Int)
-  /-- The exact numerical value of a finite Python float. -/
-  | finiteFloat (x : Rat)
-  | string (s : K)
-  | pair (a b : Value K)
-  | list (xs : List (Value K))
-  | tuple (xs : List (Value K))
-  | range (stop : Nat)
-  | numericMatrix (columns : List (List Rat))
-  | numericVector (values : List Rat)
-  | boolVector (values : List Bool)
-  | noneValue
-  | boolean (b : Bool)
-  | listRef
-  | tableRef
-  | readTable (get : K → Option (Value K))
-  | table (rows : List (K × Value K))
-  | dictionary (d : Dictionary K)
-  | object (className : String) (field : String → Option (Value K))
-  | callable (name : String)
-  | mapping (lookup : K → Option Nat)
-  | identity (id : Nat)
-  | setRef
-  | closureRef
-  | recordRef
-  | dictRef
-  | intTableRef (address : Nat)
 
 /-- Implementations of imported pure dictionary functions and plain record constructors. -/
 structure Globals (K : Type) where
@@ -51,14 +19,20 @@ structure Globals (K : Type) where
   toText : K → Option String := fun _ => none
   functionCall : String → List (Value K) → Option (Value K) := fun _ _ => none
   keywordCall : String → List (Value K) → List (Value K) → Option (Value K) := fun _ _ _ => none
+  /-- All ancestor names of an external plain exception type with standard arguments. -/
+  exceptionAncestors : String → Option (List String) := fun _ => none
+  /-- Static import paths rooted at a linked class, with its address and remaining attributes. -/
+  classPath : String → Option (Nat × List String) := fun _ => none
+  className : String → Option String := fun _ => none
+  classAddress : String → Option Nat := fun _ => none
+  classAttribute : String → String → Option (Value K) := fun _ _ => none
   recordFields : String → Option (List String) := fun _ => none
 
-structure RecordValue (K : Type) where
-  className : String
-  fields : String → Option (Value K)
-
-def RecordValue.set (r : RecordValue K) (name : String) (v : Value K) : RecordValue K :=
-  { r with fields := fun field => if field = name then some v else r.fields field }
+/-- Linked class assignments live in the current heap. External classes use the supplied interpretation. -/
+@[simp] def Globals.getClassField (g : Globals K) (h : Heap K) (tag key : String) : Option (Value K) :=
+  match g.classAddress tag with
+  | some a => h.classField a key
+  | none => g.classAttribute tag key
 
 structure Frame (K : Type) where
   locals : String → Option (Value K)
@@ -68,6 +42,7 @@ structure Frame (K : Type) where
   intTables : Nat → Int → Option (Value K) := fun _ _ => none
   listValues : Option (List (Value K)) := none
   keys : List K := []
+  heap : Heap K := #[]
   record : Option (RecordValue K) := none
   globals : Globals K := {}
 

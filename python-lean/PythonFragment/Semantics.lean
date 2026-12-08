@@ -39,6 +39,10 @@ Opaque objects and containers with only a lookup operation have no default here.
   | .table rows => some (!rows.isEmpty)
   | .dictionary d => some (!d.keys.isEmpty)
   | .dictRef => some (!f.keys.isEmpty)
+  | .heapRef a => do
+    match ← f.heap[a]? with
+    | .instanceData _ | .classData _ => return true
+    | .listData xs _ => return !xs.isEmpty
   | .listRef => f.listValues.map fun xs => !xs.isEmpty
   | _ => none
 
@@ -78,8 +82,26 @@ def listIndex (size : Nat) (i : Int) : Option Nat := do
   have pos : ¬ (i : Int) < 0 := by omega
   simp [listIndex, guard, pos, h]
 
+@[simp] def addValues (f : Frame K) (x y : Value K) : Option (Value K) := do
+  match x, y with
+  | .list xs, .list ys => return .list (xs ++ ys)
+  | .string a, .string b =>
+    return .string (← f.globals.fromText ((← f.globals.toText a) ++ (← f.globals.toText b)))
+  | .integer i, .integer j => return .integer (i + j)
+  | _, _ => floatOperation f.globals.arithmetic .add x y
+
+/-- Resolve an imported class member using the current class and instance namespaces. -/
+def Frame.followAttributes (f : Frame K) (address : Nat) (path : List String) : Option (Value K) :=
+  path.foldlM (fun v key => do
+    let .heapRef a := v | none
+    f.heap.attributeAt a key (f.globals.getClassField f.heap)) (.heapRef address)
+
 def eval [DecidableEq K] (f : Frame K) : Expr → Option (Value K)
   | .var name => f.locals name
+  | .importedName name =>
+    match f.globals.classPath name with
+    | some (a, path) => f.followAttributes a path
+    | none => f.locals name
   | .functionRef name => some (.callable name)
   | .integer i => some (.integer i)
   | .stringLit text => return .string (← f.globals.fromText text)
@@ -133,23 +155,23 @@ def eval [DecidableEq K] (f : Frame K) : Expr → Option (Value K)
     let k ← f.globals.fromText key
     guard (!(entries.map Prod.fst).contains k)
     return .table (entries ++ [(k, ← eval f value)])
+  | .listDisplay es => eval f es
   | .emptyList => return .list []
   | .add a b => do
     let x ← eval f a
     let y ← eval f b
-    match x, y with
-    | .list xs, .list ys => return .list (xs ++ ys)
-    | .integer i, .integer j => return .integer (i + j)
-    | _, _ => floatOperation f.globals.arithmetic .add x y
+    addValues f x y
   | .first a => do
     match ← eval f a with
-    | .list xs => xs.head?
+    | .list xs | .tuple xs => xs.head?
+    | .heapRef a => (← f.heap.listAt a).head?
     | .pair x _ => return x
     | .intTableRef addr => f.intTables addr 0
     | _ => none
   | .last a => do
     match ← eval f a with
-    | .list xs => xs.getLast?
+    | .list xs | .tuple xs => xs.getLast?
+    | .heapRef a => (← f.heap.listAt a).getLast?
     | .pair _ y => return y
     | .intTableRef addr => f.intTables addr (-1)
     | _ => none
@@ -177,11 +199,25 @@ def eval [DecidableEq K] (f : Frame K) : Expr → Option (Value K)
     let .list xs ← eval f a | none
     let .list ys ← eval f b | none
     return .list (xs ++ ys)
+  | .atMost a b => do
+    let x ← eval f a >>= scalar
+    let y ← eval f b >>= scalar
+    return .boolean (decide (x ≤ y))
+  | .atLeast a b => do
+    let x ← eval f a >>= scalar
+    let y ← eval f b >>= scalar
+    return .boolean (decide (x ≥ y))
+  | .floorDiv a b => do
+    let .integer x ← eval f a | none
+    let .integer y ← eval f b | none
+    guard (y ≠ 0)
+    return .integer (x.fdiv y)
   | .modulo a b => do
     let .integer x ← eval f a | none
     let .integer y ← eval f b | none
-    guard (0 < y)
-    return .integer (x % y)
+    if 0 < y then return .integer (x % y)
+    guard (y < 0)
+    return .integer (x.fmod y)
   | .divide a b => do
     let x ← eval f a
     let y ← eval f b
@@ -210,20 +246,29 @@ def eval [DecidableEq K] (f : Frame K) : Expr → Option (Value K)
     | .finiteFloat x => return .finiteFloat (← f.globals.arithmetic.power x i)
     | _ => none
   | .attribute owner field => do
-    let .object _ fields ← eval f owner | none
-    fields field
+    match ← eval f owner with
+    | .heapRef a => f.heap.attributeAt a field (f.globals.getClassField f.heap)
+    | .recordRef => do
+      let record ← f.record
+      record.fields field <|> f.globals.getClassField f.heap record.className field
+    | .object _ fields => fields field
+    | _ => none
   | .sameIdentity a b => do
-    let .identity i ← eval f a | none
-    let .identity j ← eval f b | none
-    return .boolean (i == j)
+    match ← eval f a, ← eval f b with
+    | .identity i, .identity j | .heapRef i, .heapRef j => return .boolean (i == j)
+    | _, _ => none
   | .methodArgs owner name args => do
     let obj ← eval f owner
     let .object tag _ := obj | none
     let .list vs ← eval f args | none
     f.globals.functionCall (tag ++ "." ++ name) (obj :: vs)
   | .isInstance x className => do
-    let .object tag _ ← eval f x | none
-    return .boolean (tag == className)
+    match ← eval f x with
+    | .object tag _ => return .boolean (tag == className)
+    | .heapRef a => do
+      let record ← f.heap.recordAt a
+      return .boolean (record.className == (← f.globals.className className))
+    | _ => none
   | .invoke name args => do
     let .list vs ← eval f args | none
     match f.locals name with
@@ -269,8 +314,11 @@ def eval [DecidableEq K] (f : Frame K) : Expr → Option (Value K)
     | .finiteFloat x => return .string (← f.globals.fromText (← f.globals.formatNumber x))
     | _ => none
   | .length value => do
-    let .list xs ← eval f value | none
-    return .integer xs.length
+    match ← eval f value with
+    | .list xs | .tuple xs => return .integer xs.length
+    | .heapRef a => return .integer (← f.heap.listAt a).length
+    | .pair .. => return .integer 2
+    | _ => none
   | .rangeTo stop => do
     let .integer n ← eval f stop | none
     return .range n.toNat
@@ -312,7 +360,10 @@ def eval [DecidableEq K] (f : Frame K) : Expr → Option (Value K)
     let t ← eval f table
     let i ← eval f key
     match t, i with
-    | .list xs, .integer j => xs[← listIndex xs.length j]?
+    | .heapRef a, .integer j => do
+      let xs ← f.heap.listAt a
+      xs[← listIndex xs.length j]?
+    | .list xs, .integer j | .tuple xs, .integer j => xs[← listIndex xs.length j]?
     | .pair a b, .integer j => [a, b][← listIndex 2 j]?
     | .intTableRef addr, .integer j => f.intTables addr j
     | .table rows, .string k => rows.lookup k
@@ -364,6 +415,24 @@ private def initField (f : Frame K) (r : RecordValue K) : FieldInit → Option (
     | .integer _ | .string _ | .finiteFloat _ | .boolean _ => return r.set field v
     | _ => none
 
+/-- Assign an evaluated value to an evaluated subscript target. -/
+@[simp] def storeAt [DecidableEq K] (f : Frame K) (dest key v : Value K) : Option (Frame K) := do
+  match dest, key, v with
+  | .heapRef a, .integer i, _ => do
+    guard v.shareable
+    let h ← f.heap.editList a fun xs => do
+      return xs.set (← listIndex xs.length i) v
+    return { f with heap := h }
+  | .dictRef, .string k, .integer i => return f.write k i
+  | .intTableRef addr, .integer i, _ =>
+    return {f with intTables := fun a j => if a = addr ∧ j = i then some v else f.intTables a j}
+  | .tableRef, .string k, _ => return {f with tableValues := fun x => if x = k then some v else f.tableValues x}
+  | .listRef, .integer i, _ => do
+    let xs ← f.listValues
+    let j ← listIndex xs.length i
+    return {f with listValues := some (xs.set j v)}
+  | _, _, _ => none
+
 def exec [DecidableEq K] (s : Stmt) (f : Frame K) : Option (Frame K) :=
   match s with
   | .setAdd .. => none  -- Requires the shared-set interpreter.
@@ -398,16 +467,7 @@ def exec [DecidableEq K] (s : Stmt) (f : Frame K) : Option (Frame K) :=
     let v ← eval f e
     let dest ← eval f d
     let key ← eval f k
-    match dest, key, v with
-    | .dictRef, .string k, .integer i => return f.write k i
-    | .intTableRef addr, .integer i, _ =>
-      return {f with intTables := fun a j => if a = addr ∧ j = i then some v else f.intTables a j}
-    | .tableRef, .string k, _ => return {f with tableValues := fun x => if x = k then some v else f.tableValues x}
-    | .listRef, .integer i, _ => do
-      let xs ← f.listValues
-      let j ← listIndex xs.length i
-      return {f with listValues := some (xs.set j v)}
-    | _, _, _ => none
+    storeAt f dest key v
   | .addTo d k e => do
     let .dictRef ← eval f d | none
     let .string key ← eval f k | none

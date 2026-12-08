@@ -4,6 +4,8 @@
 
 [Worked example: prove that a Python loop sums a range of integers.](example.md)
 
+[Functions and classes](structured.md) covers constructors, instance attributes, shared class lists, object identity, module namespaces, method calls and structured loops. This interface is available in the development checkout. The release tag below pins the earlier API.
+
 ## Using the package
 
 Add this dependency to the downstream project's `lakefile.toml`, run `lake update pythonLean`, and commit both the lakefile and the generated `lake-manifest.json`. The tag names the release and the manifest fixes its exact Git commit. To upgrade, change the tag, run the same update command, and rebuild the proofs. The downstream project pins its Lean compiler separately in `lean-toolchain`.

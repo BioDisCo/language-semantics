@@ -1,7 +1,9 @@
 """Translate CPython AST nodes for a function in the supported fragment to JSON."""
 
 import ast
+import copy
 import json
+from importlib.util import resolve_name
 import symtable
 import sys
 import tokenize
@@ -201,6 +203,11 @@ def numeric_expr(node):  # noqa: PLR0911, PLR0912  # One translation per operato
             return {"subtractInt": {"left": expr(a), "right": expr(b)}}
         case ast.BinOp(left=a, op=ast.Pow(), right=b):
             return {"power": {"base": expr(a), "exponent": expr(b)}}
+        case ast.Compare(left=a, ops=[ast.LtE() | ast.GtE() as op], comparators=[b]):
+            tag = "atMost" if isinstance(op, ast.LtE) else "atLeast"
+            return {tag: {"left": expr(a), "right": expr(b)}}
+        case ast.BinOp(left=a, op=ast.FloorDiv(), right=b):
+            return {"floorDiv": {"left": expr(a), "right": expr(b)}}
         case ast.Compare(left=a, ops=[ast.Lt()], comparators=[b]):
             return {"lessThan": {"left": expr(a), "right": expr(b)}}
         case ast.Compare(left=a, ops=[ast.Gt()], comparators=[b]):
@@ -358,7 +365,9 @@ def object_expr(node):  # noqa: PLR0911  # One translation per expression form.
     match node:
         case ast.Call(
             func=ast.Name(id=name) as callee, args=args, keywords=[first, *rest]
-        ) if getattr(callee, "resolved_import", False):
+        ) if getattr(callee, "resolved_import", False) or getattr(
+            callee, "flow_function", False
+        ):
             kws = [first, *rest]
             if any(kw.arg is None for kw in kws):
                 raise unsupported(node)
@@ -383,6 +392,11 @@ def object_expr(node):  # noqa: PLR0911  # One translation per expression form.
             return {"isInstance": {"value": expr(x), "className": cls}}
         case ast.Call(func=ast.Name(id="str"), args=[x], keywords=[]):
             return {"formatValue": {"arg": expr(x)}}
+        case ast.Call(func=ast.Name(id=name) as callee, args=[], keywords=[]) if (
+            getattr(callee, "resolved_import", False)
+            or getattr(callee, "flow_function", False)
+        ):
+            return {"invoke": {"name": name, "args": "emptyList"}}
         case ast.Call(
             func=ast.Name(id=name),
             args=[ast.Starred(value=arguments)],
@@ -406,7 +420,11 @@ def object_expr(node):  # noqa: PLR0911  # One translation per expression form.
 
 
 def expr(node):  # noqa: PLR0911, PLR0912  # Each supported expression maps to one constructor.
+    if getattr(node, "flow_list_display", False):
+        return {"listDisplay": {"elements": argument_list(map(expr, node.elts))}}
     match node:
+        case ast.Name(id=name) if getattr(node, "flow_import", False):
+            return {"importedName": {"name": name}}
         case ast.Name(id=name) if getattr(node, "module_function", False):
             return {"functionRef": {"name": name}}
         case ast.Name(id=name):
@@ -454,6 +472,8 @@ def expr(node):  # noqa: PLR0911, PLR0912  # Each supported expression maps to o
             return {"stringLit": {"text": text}}
         case ast.Tuple(elts=[a, b]):
             return {"pair": {"left": expr(a), "right": expr(b)}}
+        case ast.Tuple(elts=values):
+            return {"asTuple": {"values": argument_list(map(expr, values))}}
         case ast.Call(
             func=ast.Name(id="isinstance"), args=[x, ast.Name(id="str")], keywords=[]
         ):
@@ -645,7 +665,14 @@ def stmt(node):  # noqa: PLR0911, PLR0912  # Each supported statement maps to on
 
 def parse_module(path):
     with tokenize.open(path) as source:
-        return ast.parse(source.read(), filename=str(path))
+        module = ast.parse(source.read(), filename=str(path))
+    directory = Path(path).resolve().parent
+    package = []
+    while (directory / "__init__.py").is_file():
+        package.append(directory.name)
+        directory = directory.parent
+    module.fragment_package = ".".join(reversed(package))
+    return module
 
 
 # Names whose Python behavior is implemented directly by a fragment instruction.
@@ -888,7 +915,489 @@ def return_block(nodes):
             )
 
 
-def extract(module, name, *, checked=False, protected=False):
+# Only these unshadowed, built-in exception classes are modeled by structured control flow.
+FLOW_EXCEPTIONS = frozenset(
+    {
+        "BaseException",
+        "Exception",
+        "ArithmeticError",
+        "ZeroDivisionError",
+        "OverflowError",
+        "LookupError",
+        "IndexError",
+        "KeyError",
+        "RuntimeError",
+        "NotImplementedError",
+        "ValueError",
+        "TypeError",
+        "AssertionError",
+        "AttributeError",
+        "KeyboardInterrupt",
+        "SystemExit",
+    }
+)
+
+
+def exception_name(node):
+    if isinstance(node, ast.Name):
+        name = node.id.removeprefix("builtins.")
+        if name in FLOW_EXCEPTIONS:
+            return name
+        if getattr(node, "resolved_import", False) or getattr(node, "linkable", False):
+            return node.id
+    raise unsupported(node)
+
+
+class QualifiedNames(ast.NodeTransformer):
+    """Resolve static imports in the function body, without importing the project."""
+
+    def __init__(self, module, symbols, locals_):
+        self.module, self.symbols = module, symbols
+        self.names = imports(module)
+        self.from_names = {
+            alias.asname or alias.name
+            for node in module.body
+            if isinstance(node, ast.ImportFrom)
+            for alias in node.names
+        }
+        for node in module.body:
+            if isinstance(node, ast.ImportFrom) and node.level:
+                package = getattr(module, "fragment_package", "")
+                if package:
+                    origin = resolve_name(
+                        "." * node.level + (node.module or ""), package
+                    )
+                    for alias in node.names:
+                        self.names[alias.asname or alias.name] = (
+                            f"{origin}.{alias.name}"
+                        )
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    root = alias.name.split(".")[0]
+                    self.names[alias.asname or root] = (
+                        alias.name if alias.asname else root
+                    )
+        for local in locals_:
+            self.names.pop(local, None)
+
+    def visit_Attribute(self, node):
+        path = []
+        root = node
+        while isinstance(root, ast.Attribute):
+            path.append(root.attr)
+            root = root.value
+        if isinstance(root, ast.Name) and root.id in self.names:
+            if isinstance(node.ctx, ast.Store) and (
+                len(path) > 1 or root.id in self.from_names
+            ):
+                # The destination stays an attribute of the resolved class or instance.
+                node.value = self.visit(node.value)
+                return node
+            if not isinstance(node.ctx, ast.Load):
+                raise unsupported(node)
+            check_import(self.module, self.symbols, root.id)
+            name = ".".join([self.names[root.id], *reversed(path)])
+            result = ast.copy_location(ast.Name(id=name, ctx=node.ctx), node)
+            result.resolved_import = True
+            return result
+        return self.generic_visit(node)
+
+    def visit_Name(self, node):
+        if isinstance(node.ctx, ast.Load) and node.id in self.names:
+            check_import(self.module, self.symbols, node.id)
+            node.id = self.names[node.id]
+            node.resolved_import = True
+        return node
+
+
+def literal_default(value):
+    return isinstance(value, ast.Constant) or (
+        isinstance(value, ast.UnaryOp)
+        and isinstance(value.op, ast.USub)
+        and isinstance(value.operand, ast.Constant)
+    )
+
+
+def class_initializer(value):
+    """Literal attributes are evaluated once, in the class definition."""
+    if isinstance(value, ast.List):
+        return {
+            "listDisplay": {
+                "elements": argument_list(map(class_initializer, value.elts))
+            }
+        }
+    if literal_default(value):
+        return expr(value)
+    raise unsupported(value)
+
+
+def flow_signature(fn):
+    args = fn.args
+    if args.vararg or args.kwarg:
+        raise unsupported(fn)
+    positional = [a.arg for a in [*args.posonlyargs, *args.args]]
+    kwonly = [a.arg for a in args.kwonlyargs]
+    defaults = [
+        *zip(positional[len(positional) - len(args.defaults) :], args.defaults),
+        *zip(kwonly, args.kw_defaults),
+    ]
+    encoded = []
+    for key, value in defaults:
+        if value is None:  # required keyword-only argument
+            continue
+        if not literal_default(value):
+            raise unsupported(value)
+        encoded.append([key, expr(value)])
+    return positional, {
+        "posOnly": len(args.posonlyargs),
+        "kwOnly": kwonly,
+        "defaults": encoded,
+    }
+
+
+def check_class_binding(module, name):
+    """Require a single top-level declaration for a class resolved by its name."""
+    pending = list(module.body)
+    count = 0
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            count += node.name == name
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            count += sum((a.asname or a.name.split(".")[0]) == name for a in node.names)
+        else:
+            if isinstance(node, ast.Name) and isinstance(
+                node.ctx, (ast.Store, ast.Del)
+            ):
+                count += node.id == name
+            pending.extend(ast.iter_child_nodes(node))
+    if count != 1 or wildcard_import(module):
+        raise ValueError(f"ambiguous class binding: {name}")
+
+
+def plain_class(module, name):
+    short_name = name.rsplit(".", 1)[-1]
+    check_class_binding(module, short_name)
+    (cls,) = [
+        n for n in module.body if isinstance(n, ast.ClassDef) and n.name == short_name
+    ]
+    if (
+        cls.bases
+        or cls.keywords
+        or cls.decorator_list
+        or getattr(cls, "type_params", [])
+    ):
+        raise unsupported(cls)
+    body = cls.body[1:] if ast.get_docstring(cls) is not None else cls.body
+    methods, attributes = [], []
+    names = set()
+    for node in body:
+        if isinstance(node, ast.Pass):
+            continue
+        match node:
+            case (
+                ast.Assign(targets=[ast.Name(id=field)], value=value)
+                | ast.AnnAssign(target=ast.Name(id=field), value=value)
+            ) if value is not None:
+                if field in names or field.startswith("__"):
+                    raise unsupported(node)
+                names.add(field)
+                attributes.append([field, class_initializer(value)])
+                continue
+        if not isinstance(node, ast.FunctionDef) or node.name in names:
+            raise unsupported(node)
+        names.add(node.name)
+        if node.name.startswith("__") and node.name != "__init__":
+            raise unsupported(node)
+        if not (node.args.posonlyargs or node.args.args):
+            raise unsupported(node)
+        methods.append(
+            [
+                node.name,
+                function(
+                    module,
+                    copy.deepcopy(node),
+                    flow=True,
+                    receiver=(node.args.posonlyargs + node.args.args)[0].arg,
+                ),
+            ]
+        )
+    return {
+        "name": name,
+        "shortName": short_name,
+        "methods": methods,
+        "attributes": attributes,
+    }
+
+
+def flow_iterable(node):
+    """Eager observation of a finite iterable used only as a for-loop source."""
+    match node:
+        case ast.Call(func=ast.Name(id="range"), args=args, keywords=[]) if (
+            1 <= len(args) <= 3
+        ):
+            start, stop = (ast.Constant(0), args[0]) if len(args) == 1 else args[:2]
+            step = args[2] if len(args) == 3 else ast.Constant(1)
+            return {
+                "span": {"start": expr(start), "stop": expr(stop), "step": expr(step)}
+            }
+        case ast.Call(func=ast.Name(id="reversed"), args=[source], keywords=[]):
+            # enumerate and reversed return one-shot, non-reversible iterators.
+            if isinstance(source, ast.Call) and isinstance(source.func, ast.Name):
+                if source.func.id in {"enumerate", "reversed"}:
+                    raise unsupported(node)
+            return {"backwards": {"source": flow_iterable(source)}}
+        case ast.Call(
+            func=ast.Name(id="enumerate"), args=[source, *tail], keywords=[]
+        ) if len(tail) <= 1:
+            return {
+                "numbered": {
+                    "source": flow_iterable(source),
+                    "start": expr(tail[0] if tail else ast.Constant(0)),
+                }
+            }
+        case ast.Call(func=ast.Name(id="range" | "enumerate" | "reversed")):
+            raise unsupported(node)
+        case ast.Call(
+            func=ast.Attribute(value=table, attr="items"), args=[], keywords=[]
+        ):
+            return {"entries": {"table": expr(table)}}
+        case _:
+            return {"values": {"source": expr(node)}}
+
+
+def flow_block(nodes, receiver=None):
+    def translate(node):
+        destination = None
+        match node:
+            case ast.Return(value=ast.Call() as call):
+                destination = "result"
+            case ast.Expr(value=ast.Call() as call):
+                destination = "discard"
+            case ast.Assign(targets=[ast.Name(id=target)], value=ast.Call() as call):
+                destination = {"localVar": {"name": target}}
+            case ast.Assign(
+                targets=[ast.Attribute(value=owner, attr=name)],
+                value=ast.Call() as call,
+            ):
+                if name.startswith("__"):
+                    raise unsupported(node)
+                destination = {"field": {"owner": expr(owner), "name": name}}
+        if destination is not None and isinstance(call.func, ast.Name):
+            if getattr(call.func, "linkable", False) or getattr(
+                call.func, "resolved_import", False
+            ):
+                if any(kw.arg is None for kw in call.keywords):
+                    raise unsupported(call)
+                args = [expr(a) for a in call.args]
+                keywords = [[kw.arg, expr(kw.value)] for kw in call.keywords]
+                fallback = (
+                    {
+                        "invokeKeywords": {
+                            "name": call.func.id,
+                            "args": argument_list(args),
+                            "keywords": argument_list(
+                                {"pair": {"left": expr(ast.Constant(k)), "right": e}}
+                                for k, e in keywords
+                            ),
+                        }
+                    }
+                    if keywords
+                    else {"invoke": {"name": call.func.id, "args": argument_list(args)}}
+                )
+                return {
+                    "namedCall": {
+                        "name": call.func.id,
+                        "args": args,
+                        "keywords": keywords,
+                        "fallback": fallback,
+                        "destination": destination,
+                    }
+                }
+        if destination is not None and isinstance(call.func, ast.Attribute):
+            owner = call.func.value
+            if isinstance(owner, (ast.Attribute, ast.Subscript)) or (
+                isinstance(owner, ast.Name)
+                and (owner.id == receiver or getattr(owner, "flow_local", False))
+            ):
+                if any(kw.arg is None for kw in call.keywords):
+                    raise unsupported(call)
+                return {
+                    "methodCall": {
+                        "owner": expr(owner),
+                        "name": call.func.attr,
+                        "args": [expr(a) for a in call.args],
+                        "fallback": expr(call) if not call.keywords else "noneLit",
+                        "keywords": [[kw.arg, expr(kw.value)] for kw in call.keywords],
+                        "destination": destination,
+                    }
+                }
+        match node:
+            case ast.Raise(exc=exception, cause=None) if exception is not None:
+                if isinstance(exception, ast.Call) and not exception.keywords:
+                    kind, args = (
+                        exception_name(exception.func),
+                        [expr(a) for a in exception.args],
+                    )
+                else:
+                    kind, args = exception_name(exception), []
+                return {"raiseError": {"kind": kind, "args": args}}
+            case ast.Try(
+                body=body, handlers=handlers, orelse=otherwise, finalbody=cleanup
+            ):
+                if len(handlers) > 1 or (handlers and handlers[0].name is not None):
+                    raise unsupported(node)
+                kinds, handler = [], []
+                if handlers:
+                    clause = handlers[0]
+                    if clause.type is None:
+                        kinds = ["BaseException"]
+                    elif isinstance(clause.type, ast.Tuple):
+                        kinds = [exception_name(t) for t in clause.type.elts]
+                    else:
+                        kinds = [exception_name(clause.type)]
+                    handler = clause.body
+                return {
+                    "protect": {
+                        "body": flow_block(body, receiver),
+                        "kinds": kinds,
+                        "handler": flow_block(handler, receiver),
+                        "onSuccess": flow_block(otherwise, receiver),
+                        "cleanup": flow_block(cleanup, receiver),
+                    }
+                }
+            case ast.Return(value=value):
+                return {"ret": {"value": expr(value or ast.Constant(None))}}
+            case ast.Break():
+                return "stopLoop"
+            case ast.Continue():
+                return "nextItem"
+            case ast.If(test=test, body=body, orelse=otherwise):
+                return {
+                    "branch": {
+                        "test": expr(test),
+                        "yes": flow_block(body, receiver),
+                        "no": flow_block(otherwise, receiver),
+                    }
+                }
+            case ast.While(test=test, body=body, orelse=otherwise):
+                return {
+                    "whileLoop": {
+                        "test": expr(test),
+                        "body": flow_block(body, receiver),
+                        "onExhaustion": flow_block(otherwise, receiver),
+                    }
+                }
+            case ast.For(target=target, iter=source, body=body, orelse=otherwise):
+                match target:
+                    case ast.Name(id=name):
+                        binding = {"name": {"id": name}}
+                    case ast.Tuple(elts=[ast.Name(id=a), ast.Name(id=b)]):
+                        binding = {"pair": {"first": a, "second": b}}
+                    case _:
+                        raise unsupported(target)
+                return {
+                    "forLoop": {
+                        "target": binding,
+                        "source": flow_iterable(source),
+                        "body": flow_block(body, receiver),
+                        "onExhaustion": flow_block(otherwise, receiver),
+                    }
+                }
+            case (
+                ast.Assign(targets=[ast.Attribute(value=owner, attr=name)], value=value)
+                | ast.AnnAssign(
+                    target=ast.Attribute(value=owner, attr=name), value=value
+                )
+            ) if value is not None:
+                if name.startswith("__"):
+                    raise unsupported(node)
+                return {
+                    "putField": {
+                        "owner": expr(owner),
+                        "field": name,
+                        "value": expr(value),
+                        "augmented": False,
+                    }
+                }
+            case ast.AugAssign(
+                target=ast.Name(id=name) as lhs, op=ast.Add(), value=rhs
+            ):
+                return {
+                    "addAssign": {
+                        "target": {"localVar": {"name": name}},
+                        "left": expr(lhs),
+                        "right": expr(rhs),
+                    }
+                }
+            case ast.AugAssign(
+                target=ast.Attribute(value=ast.Name() as owner, attr=name) as lhs,
+                op=ast.Add(),
+                value=rhs,
+            ):
+                if name.startswith("__"):
+                    raise unsupported(node)
+                return {
+                    "addAssign": {
+                        "target": {"field": {"owner": expr(owner), "name": name}},
+                        "left": expr(lhs),
+                        "right": expr(rhs),
+                    }
+                }
+            case ast.AugAssign(
+                target=ast.Attribute(value=ast.Name() as owner, attr=name) as lhs,
+                op=op,
+                value=rhs,
+            ):
+                if name.startswith("__"):
+                    raise unsupported(node)
+                return {
+                    "putField": {
+                        "owner": expr(owner),
+                        "field": name,
+                        "value": expr(ast.BinOp(lhs, op, rhs)),
+                        "augmented": True,
+                    }
+                }
+            case ast.AugAssign(target=ast.Name(id=name) as lhs, op=op, value=rhs):
+                return {
+                    "scalarUpdate": {
+                        "name": name,
+                        "value": expr(ast.BinOp(lhs, op, rhs)),
+                    }
+                }
+            case ast.AnnAssign(target=ast.Name(id=name), value=value) if (
+                value is not None and not is_int_table(node)
+            ):
+                return {
+                    "simple": {
+                        "statement": {"assign": {"name": name, "value": expr(value)}}
+                    }
+                }
+            case _:
+                try:
+                    statement = stmt(node)
+                except ValueError:
+                    if isinstance(node, ast.Expr):
+                        return {"evaluate": {"value": expr(node.value)}}
+                    raise
+                if (
+                    receiver
+                    and isinstance(statement, dict)
+                    and "newRecord" in statement
+                ):
+                    raise unsupported(node)
+                return {"simple": {"statement": statement}}
+
+    if not nodes:
+        return {"simple": {"statement": "skip"}}
+    result = translate(nodes[-1])
+    for node in reversed(nodes[:-1]):
+        result = {"seq": {"first": translate(node), "rest": result}}
+    return result
+
+
+def extract(module, name, *, checked=False, protected=False, flow=False):
     scope = module
     if "." in name:
         owner, name = name.split(".", 1)
@@ -896,7 +1405,7 @@ def extract(module, name, *, checked=False, protected=False):
             n for n in module.body if isinstance(n, ast.ClassDef) and n.name == owner
         ]
     (fn,) = [n for n in scope.body if isinstance(n, ast.FunctionDef) and n.name == name]
-    return function(module, fn, checked=checked, protected=protected)
+    return function(module, fn, checked=checked, protected=protected, flow=flow)
 
 
 def finite_generator(module, name):
@@ -913,7 +1422,7 @@ def finite_generator(module, name):
             raise unsupported(fn)
 
 
-def function(module, fn, captured=(), *, checked=False, protected=False):
+def positional_params(fn):
     match fn.args:
         case ast.arguments(
             posonlyargs=[],
@@ -924,9 +1433,25 @@ def function(module, fn, captured=(), *, checked=False, protected=False):
             defaults=defaults,
         ) if all(isinstance(d, ast.Constant) and d.value is None for d in defaults):
             # Reflected calls still supply every positional argument.
-            params = [arg.arg for arg in args]
+            return [arg.arg for arg in args]
         case _:
             raise unsupported(fn)
+
+
+def function(
+    module,
+    fn,
+    captured=(),
+    *,
+    checked=False,
+    protected=False,
+    flow=False,
+    receiver=None,
+):
+    if flow:
+        params, signature = flow_signature(fn)
+    else:
+        params = positional_params(fn)
     if fn.decorator_list or getattr(fn, "type_params", []):
         raise unsupported(fn)
     bindings = {
@@ -934,20 +1459,41 @@ def function(module, fn, captured=(), *, checked=False, protected=False):
         for n in ast.walk(fn)
         if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
     }
+    if flow:
+        bindings.update(signature["kwOnly"])
     symbols = module_symbols(module)
     check_builtin_names(
         module,
         fn.body,
         symbols,
         bindings | set(params) | set(captured),
-        extra_builtins=("Exception",) if protected else (),
+        extra_builtins=("Exception",)
+        if protected
+        else ("reversed", *FLOW_EXCEPTIONS)
+        if flow
+        else (),
     )
     imported = imports(module)
     functions = {item.name for item in module.body if isinstance(item, ast.FunctionDef)}
+    class_names = {item.name for item in module.body if isinstance(item, ast.ClassDef)}
     local_names = bindings | set(params) | set(captured)
+    if flow:
+        resolver = QualifiedNames(module, symbols, local_names)
+        fn = copy.deepcopy(fn)
+        fn.body = [resolver.visit(st) for st in fn.body]
     for node in ast.walk(fn):
+        if flow and isinstance(node, ast.List) and isinstance(node.ctx, ast.Load):
+            node.flow_list_display = True
+        if flow and isinstance(node, ast.Name):
+            node.flow_import = getattr(node, "resolved_import", False)
+            if node.id in class_names - local_names:
+                check_class_binding(module, node.id)
+                node.linkable = True
+            if node.id in local_names:
+                node.flow_local = True
         if isinstance(node, ast.Name) and node.id in functions - local_names:
             node.module_function = True
+            node.flow_function = flow
 
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             local = node.func.id
@@ -956,6 +1502,13 @@ def function(module, fn, captured=(), *, checked=False, protected=False):
                 node.func.id = imported[local]
                 node.func.resolved_import = True
     body = fn.body[1:] if ast.get_docstring(fn) is not None else fn.body
+    if flow:
+        return {
+            "params": params,
+            **signature,
+            "locals": sorted(bindings),
+            "body": flow_block(body, receiver),
+        }
     if protected:
         return {
             "params": params,
@@ -1070,7 +1623,9 @@ def generator_steps(module, name):
 
 if __name__ == "__main__":
     reader = {
+        "class": plain_class,
         "function": extract,
+        "flow": lambda module, name: extract(module, name, flow=True),
         "protected": lambda module, name: extract(module, name, protected=True),
         "integerConstant": integer_constant,
         "checked": lambda module, name: extract(module, name, checked=True),

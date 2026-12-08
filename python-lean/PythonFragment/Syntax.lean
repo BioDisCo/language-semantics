@@ -18,6 +18,7 @@ inductive BoolOp where
 
 inductive Expr where
   | var (name : String)
+  | importedName (name : String)
   | functionRef (name : String)
   | booleanLit (value : Bool)
   | integer (value : Int)
@@ -34,6 +35,7 @@ inductive Expr where
   | tableItems (key value : String) (table body : Expr)
   | enumeratedTable (index key : String) (values body : Expr)
   | enumeratedReturn (index value : String) (values start test body fallback : Expr)
+  | listDisplay (elements : Expr)
   | emptyList
   | emptyTable
   | tableField (previous : Expr) (key : String) (value : Expr)
@@ -45,6 +47,9 @@ inductive Expr where
   | tableFor (name : String) (left right body : Expr)
   | singleton (value : Expr)
   | concatLists (left right : Expr)
+  | floorDiv (left right : Expr)
+  | atMost (left right : Expr)
+  | atLeast (left right : Expr)
   | modulo (left right : Expr)
   | divide (left right : Expr)
   | multiply (left right : Expr)

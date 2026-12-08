@@ -1,3 +1,5 @@
+import PythonFragment.HeapProof
+import PythonFragment.FlowRules
 import PythonFragment.Rounding
 import PythonFragment.Extract
 import PythonFragment.DictionaryLoop
