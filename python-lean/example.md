@@ -1,6 +1,10 @@
 # Proving a Python loop in Lean
 
-What does `f(x)` return for **every** integer `x`?
+We prove that for every $x \in \mathbb{Z}$, the following function terminates and returns the sum of the nonnegative integers strictly less than $x$.
+
+$$
+f(x) = \sum_{\substack{i \in \mathbb{Z} \\ 0 \le i < x}} i.
+$$
 
 ```python
 def f(x: int) -> int:
@@ -10,13 +14,11 @@ def f(x: int) -> int:
     return total
 ```
 
-For `x = 4`, the loop adds `0 + 1 + 2 + 3` and returns `6`. For `x ≤ 0`, the range is empty and the result is `0`.
-
 ## The proof
 
-The **loop invariant** is that after any prefix `seen` of the range, `total` equals the sum of `seen`. It holds at the start because the empty sum is zero. Each iteration adds the next index `i`, giving the sum of `seen ++ [i]`. At the end, `seen` is the whole range.
+We use the **loop invariant** that after $k$ iterations, `total` equals $\sum_{0 \le i < k} i$. Initially $k=0$ and `total` is the empty sum. If another iteration runs, its index is $k$, so the assignment adds exactly the next term. The loop ends after $\max(0,x)$ iterations, when the invariant gives the claimed return value.
 
-`pythonFromFile%` reads the [Python source](examples/range-sum/example.py). In the theorem, `x.toNat` turns negative bounds into zero, just as Python needs for `range(x)`. The expression `.map Prod.fst` selects the function’s return value from the execution result.
+Lean reads the [Python source](examples/range-sum/example.py) with `pythonFromFile%`. In the theorem below, `List.range x.toNat` lists the indices in the sum, and `.map Prod.fst` selects the return value.
 
 ```lean
 import PythonFragment
