@@ -13,6 +13,8 @@
 
 > Please review my library, identify its core behavior, and use BioDisCo/language-semantics to prove in Lean the properties that matter most for its correctness. Follow the [verification philosophy](https://github.com/BioDisCo/language-semantics/blob/main/approach/README.md#philosophy).
 >
+> For Python proofs, pin the shared `pythonLean` Lake dependency to `python-lean-v0.1.0` and commit the generated `lake-manifest.json` with the lakefile. [Dependency declaration](https://github.com/BioDisCo/language-semantics/tree/python-lean-v0.1.0/python-lean#using-the-package)
+>
 > Look at MobsPy for examples of how to apply this workflow. Its population conversion proof reads the Python functions directly, and its regression tests exercise those conversions through the simulation API. [Lean proof](https://github.com/ROBACON/mobspy/blob/06ae8a590b68bb2cefd9d737eebe3390b11aff04/lean/MobsPySource/PopulationUnits.lean) · [Regression tests](https://github.com/ROBACON/mobspy/blob/06ae8a590b68bb2cefd9d737eebe3390b11aff04/tests/test_population_units.py)
 >
 > 1. Extend the shared language fragment if my code needs a construct it does not yet support.
