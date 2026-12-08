@@ -165,6 +165,16 @@ def sequence_expr(node):  # noqa: PLR0911, PLR0912  # One translation per expres
             func=ast.Attribute(value=obj, attr=name), args=[arg], keywords=[]
         ):
             return {"methodArg": {"owner": expr(obj), "name": name, "arg": expr(arg)}}
+        case ast.Call(
+            func=ast.Attribute(value=obj, attr=name), args=[a, b, *rest], keywords=[]
+        ):
+            return {
+                "methodArgs": {
+                    "owner": expr(obj),
+                    "name": name,
+                    "args": argument_list(map(expr, [a, b, *rest])),
+                }
+            }
         case _:
             raise unsupported(node)
 
@@ -177,7 +187,9 @@ def numeric_expr(node):  # noqa: PLR0911, PLR0912  # One translation per operato
             operator = "andOp" if isinstance(op, ast.And) else "orOp"
             result = expr(last)
             for operand in reversed(prefix):
-                result = {"boolOp": {"op": operator, "left": expr(operand), "right": result}}
+                result = {
+                    "boolOp": {"op": operator, "left": expr(operand), "right": result}
+                }
             return result
         case ast.BinOp(left=a, op=ast.Mult(), right=b):
             return {"multiply": {"left": expr(a), "right": expr(b)}}
@@ -458,6 +470,11 @@ def expr(node):  # noqa: PLR0911, PLR0912  # Each supported expression maps to o
             left=x, ops=[ast.IsNot()], comparators=[ast.Constant(value=None)]
         ):
             return {"logicalNot": {"value": {"isNone": {"arg": expr(x)}}}}
+        case ast.Compare(left=a, ops=[ast.Is() | ast.IsNot() as op], comparators=[b]):
+            test = {"sameIdentity": {"left": expr(a), "right": expr(b)}}
+            return (
+                {"logicalNot": {"value": test}} if isinstance(op, ast.IsNot) else test
+            )
         case ast.Compare(left=k, ops=[ast.In()], comparators=[d]):
             return {"contains": {"table": expr(d), "key": expr(k)}}
         case ast.Compare(left=k, ops=[ast.NotIn()], comparators=[d]):
@@ -658,13 +675,13 @@ def wildcard_import(module):
     )
 
 
-def check_builtin_names(module, body, symbols, local_names=()):
+def check_builtin_names(module, body, symbols, local_names=(), extra_builtins=()):
     reads = {
         node.id
         for root in body
         for node in ast.walk(root)
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
-    } & MODELED_BUILTINS
+    } & (MODELED_BUILTINS | set(extra_builtins))
     if not reads:
         return
     bound = {
@@ -823,7 +840,50 @@ def returning(nodes, *, checked=False):
             raise ValueError("expected an exhaustive sequence of pure returns")
 
 
-def extract(module, name, *, checked=False):
+def return_block(nodes):
+    """Terminal return paths, local bindings, and a single built-in Exception handler."""
+    match nodes:
+        case [ast.Return(value=value)]:
+            return {"ret": {"value": expr(value or ast.Constant(None))}}
+        case [ast.Assign(targets=[ast.Name(id=name)], value=value), *rest] if rest:
+            return {
+                "bind": {"name": name, "value": expr(value), "rest": return_block(rest)}
+            }
+        case [ast.If(test=test, body=yes, orelse=no), *rest]:
+            # Both paths must end in a return. A returning branch with no else
+            # skips the subsequent statements; the false branch executes them.
+            return {
+                "branch": {
+                    "test": expr(test),
+                    "yes": return_block(yes),
+                    "no": return_block(no + rest),
+                }
+            }
+        case [
+            ast.Try(
+                body=body,
+                handlers=[
+                    ast.ExceptHandler(
+                        type=ast.Name(id="Exception"), name=None, body=handler
+                    )
+                ],
+                orelse=[],
+                finalbody=[],
+            )
+        ]:
+            return {
+                "catchException": {
+                    "body": return_block(body),
+                    "handler": return_block(handler),
+                }
+            }
+        case _:
+            raise ValueError(
+                "expected terminal returns, local assignments, or try/except Exception"
+            )
+
+
+def extract(module, name, *, checked=False, protected=False):
     scope = module
     if "." in name:
         owner, name = name.split(".", 1)
@@ -831,7 +891,7 @@ def extract(module, name, *, checked=False):
             n for n in module.body if isinstance(n, ast.ClassDef) and n.name == owner
         ]
     (fn,) = [n for n in scope.body if isinstance(n, ast.FunctionDef) and n.name == name]
-    return function(module, fn, checked=checked)
+    return function(module, fn, checked=checked, protected=protected)
 
 
 def finite_generator(module, name):
@@ -848,7 +908,7 @@ def finite_generator(module, name):
             raise unsupported(fn)
 
 
-def function(module, fn, captured=(), *, checked=False):
+def function(module, fn, captured=(), *, checked=False, protected=False):
     match fn.args:
         case ast.arguments(
             posonlyargs=[],
@@ -871,7 +931,11 @@ def function(module, fn, captured=(), *, checked=False):
     }
     symbols = module_symbols(module)
     check_builtin_names(
-        module, fn.body, symbols, bindings | set(params) | set(captured)
+        module,
+        fn.body,
+        symbols,
+        bindings | set(params) | set(captured),
+        extra_builtins=("Exception",) if protected else (),
     )
     imported = imports(module)
     functions = {item.name for item in module.body if isinstance(item, ast.FunctionDef)}
@@ -887,6 +951,12 @@ def function(module, fn, captured=(), *, checked=False):
                 node.func.id = imported[local]
                 node.func.resolved_import = True
     body = fn.body[1:] if ast.get_docstring(fn) is not None else fn.body
+    if protected:
+        return {
+            "params": params,
+            "locals": sorted(bindings),
+            "body": return_block(body),
+        }
     if body and isinstance(body[-1], ast.Return):
         statements, result = body[:-1], body[-1].value or ast.Constant(value=None)
     else:
@@ -996,6 +1066,7 @@ def generator_steps(module, name):
 if __name__ == "__main__":
     reader = {
         "function": extract,
+        "protected": lambda module, name: extract(module, name, protected=True),
         "integerConstant": integer_constant,
         "checked": lambda module, name: extract(module, name, checked=True),
         "generator": finite_generator,

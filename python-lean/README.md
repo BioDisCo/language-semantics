@@ -12,11 +12,29 @@ Add this dependency to the downstream project's `lakefile.toml`, run `lake updat
 [[require]]
 name = "pythonLean"
 git = "https://github.com/BioDisCo/language-semantics.git"
-rev = "python-lean-v0.1.0"
+rev = "python-lean-v0.2.0"
 subDir = "python-lean"
 ```
 
 In a proof file, `import PythonFragment` and use `pythonFromFile% "example.py" "list_length"`. The Python path is relative to that proof file. Register each Python source as a Lake `input_file` and list it in the proof library’s `needs` so edits trigger a rebuild. The [minimal list-length example](examples/list-length/) includes the Python function, the theorem and the complete consumer lakefile.
+
+## Choosing arithmetic
+
+Set `arithmetic` in the same `Globals` you pass to `call`. The selection applies to every supported floating-point operation in that call.
+
+```lean
+open PythonFragment
+
+def exactGlobals : Globals String := { arithmetic := .exact }
+def f32Globals : Globals String := { arithmetic := .binary32 }
+def f64Globals : Globals String := { arithmetic := .binary64 }
+def bf16Globals : Globals String :=
+  { arithmetic := .binary { precision := 8, minExponent := -126, maxExponent := 127 } }
+```
+
+* `.exact` computes over exact rational inputs. For addition, subtraction, multiplication and defined division this gives the real-arithmetic result on those inputs. Python integers use unbounded integer arithmetic in all profiles. In a project upgrading from 0.1, replace `exactArithmetic := true` with `arithmetic := .exact`.
+* The finite binary profiles round each basic operation to nearest, ties to even, including subnormal results. Precision counts the leading significand bit. Choose the format of the numerical backend being verified. Direct floating scalar arguments are converted on entry. Supply representable float values inside containers, opaque objects and external callbacks. The model identifies the two signed zeros and returns no result on overflow or division by zero. NaNs, infinities and floating-point powers are outside the finite profiles. Source float literals start from the binary64 value parsed by CPython. [Format parameters](https://bpb-us-e1.wpmucdn.com/wp.nyu.edu/dist/8/24616/files/2024/01/RevisedBookForStudentsJan24.pdf#page=27)
+* For a homogeneous scalar function over **arbitrary reals**, extract it with `pythonProtectedFromFile%`. Pass `Protected.Operations.exactField (fun q : Rat => (q : ℝ))` with Mathlib’s real field and classical decidability, or `Protected.Operations.finite .binary64` to interpret the same function on finite binary64 inputs. This interface supports local assignments and the four basic operations. For fixed-width integer code, `Protected.Operations.unsignedWord w` gives modular addition, subtraction and multiplication at any positive width `w`. A different carrier or arithmetic policy can supply literal conversion and the four operations via `Protected.Operations.scalars`. [Source-linked examples](tests/CheckArithmetic.lean)
 
 ## Language coverage
 
@@ -26,6 +44,8 @@ In a proof file, `import PythonFragment` and use `pythonFromFile% "example.py" "
 | [Runtime](PythonFragment/Runtime.lean) | Python values, local variables, and dictionary contents. |
 | [Dictionary](PythonFragment/Dictionary.lean) and [DictionaryLoop](PythonFragment/DictionaryLoop.lean) | Insertion order and the rule for copying dictionary entries to a record field. |
 | [Numeric](PythonFragment/Numeric.lean) | Nearest-even rounding and truncation toward zero on the exact value of a finite float. |
+| [Arithmetic](PythonFragment/Arithmetic.lean) | Exact rational and configurable finite binary arithmetic. |
+| [Protected](PythonFragment/Protected.lean) | Pure return paths with local assignments, identity tests and external calls. Only an ordinary Python exception activates an `except Exception` handler. |
 | [Semantics](PythonFragment/Semantics.lean) | How expressions evaluate, statements update a frame, and a function returns its result. |
 | [Calls](PythonFragment/Calls.lean) and [ShortCircuit](PythonFragment/ShortCircuit.lean) | Evaluate expressions with a caller-supplied effect. Use `Calls.chain_prefix` to follow an arbitrary prefix of an `and` or `or` chain and `Calls.stop` to discard the remaining operands. |
 | [SharedSet](PythonFragment/SharedSet.lean) | Evaluation of ordered calls with a single shared set of object identities. A local function captures its enclosing bindings, and `set.add` updates the caller’s set. |

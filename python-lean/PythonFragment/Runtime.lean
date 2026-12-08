@@ -1,4 +1,4 @@
-import Init.Data.Rat.Basic
+import PythonFragment.Arithmetic
 import PythonFragment.Dictionary
 
 /-! Runtime values and local storage. All local dictionary references share one
@@ -41,8 +41,8 @@ inductive Value (K : Type) where
 
 /-- Implementations of imported pure dictionary functions and plain record constructors. -/
 structure Globals (K : Type) where
-  /-- Opt in to exact rational arithmetic for physical-unit proofs. -/
-  exactArithmetic : Bool := false
+  /-- Floating arithmetic selected by the proof; Python integers remain unbounded. -/
+  arithmetic : Arithmetic := .disabled
   /-- Read-only module constants in the supplied environment. -/
   constants : String → Option (Value K) := fun _ => none
   /-- Printed form of a finite scalar, supplied for proofs about formatting. -/

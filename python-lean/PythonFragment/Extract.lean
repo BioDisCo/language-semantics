@@ -1,4 +1,4 @@
-import PythonFragment.Syntax
+import PythonFragment.Protected
 
 /-! Reflect the function parsed from disk into a literal syntax tree. The
 extractor and source file are tracked inputs of this Lake library. -/
@@ -25,6 +25,11 @@ elab "pythonIntFromFile% " path:str name:str : term => do
 elab "pythonFromFile% " path:str name:str : term => do
   let json ← readSource "function" path.getString name.getString
   return toExpr (← Lean.ofExcept (fromJson? (α := Function) json))
+
+/-- Reflect pure return paths that can catch ordinary Python exceptions. -/
+elab "pythonProtectedFromFile% " path:str name:str : term => do
+  let json ← readSource "protected" path.getString name.getString
+  return toExpr (← Lean.ofExcept (fromJson? (α := Protected.Function) json))
 
 /-- Observe a pure guarded function's terminal return or explicit exception.
 Outcomes carry a None or exception-class tag and the value or message. -/

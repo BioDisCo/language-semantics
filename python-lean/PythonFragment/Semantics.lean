@@ -48,6 +48,11 @@ def scalar : Value K → Option Rat
   | .integer i => some i
   | _ => none
 
+/-- Numerical operands arrive after Python overload resolution for units and sequences. -/
+def floatOperation (model : Arithmetic) (op : FloatOp) (x y : Value K) : Option (Value K) := do
+  let bothInts := match x, y with | .integer _, .integer _ => true | _, _ => false
+  return .finiteFloat (← model.calculate op (← scalar x) (← scalar y) bothInts)
+
 def integralExponent : Value K → Option Int
   | .integer i => some i
   | .finiteFloat x => if x.den = 1 then some x.num else none
@@ -79,7 +84,7 @@ def eval [DecidableEq K] (f : Frame K) : Expr → Option (Value K)
   | .integer i => some (.integer i)
   | .stringLit text => return .string (← f.globals.fromText text)
   | .booleanLit b => return .boolean b
-  | .floatRatio n d => return .finiteFloat (mkRat n d)
+  | .floatRatio n d => return .finiteFloat (← f.globals.arithmetic.cast (mkRat n d))
   | .noneLit => return .noneValue
   | .boolOp op left right => do
     let value ← eval f left
@@ -135,9 +140,7 @@ def eval [DecidableEq K] (f : Frame K) : Expr → Option (Value K)
     match x, y with
     | .list xs, .list ys => return .list (xs ++ ys)
     | .integer i, .integer j => return .integer (i + j)
-    | _, _ =>
-      guard f.globals.exactArithmetic
-      return .finiteFloat ((← scalar x) + (← scalar y))
+    | _, _ => floatOperation f.globals.arithmetic .add x y
   | .first a => do
     match ← eval f a with
     | .list xs => xs.head?
@@ -184,12 +187,7 @@ def eval [DecidableEq K] (f : Frame K) : Expr → Option (Value K)
     let y ← eval f b
     match x, y with
     | .unit p, .unit q => return .unit (fun u => p u - q u)
-    | _, _ =>
-      guard f.globals.exactArithmetic
-      let numerator ← scalar x
-      let denominator ← scalar y
-      guard (denominator ≠ 0)
-      return .finiteFloat (numerator / denominator)
+    | _, _ => floatOperation f.globals.arithmetic .div x y
   | .multiply a b => do
     let x ← eval f a
     let y ← eval f b
@@ -197,26 +195,32 @@ def eval [DecidableEq K] (f : Frame K) : Expr → Option (Value K)
     | .list xs, .integer n => return .list (List.replicate n.toNat xs).flatten
     | .unit x, .unit y => return .unit (fun u => x u + y u)
     | .integer i, .integer j => return .integer (i * j)
-    | _, _ =>
-      guard f.globals.exactArithmetic
-      return .finiteFloat ((← scalar x) * (← scalar y))
+    | _, _ => floatOperation f.globals.arithmetic .mul x y
   | .subtractInt a b => do
-    let .integer x ← eval f a | none
-    let .integer y ← eval f b | none
-    return .integer (x - y)
+    let x ← eval f a
+    let y ← eval f b
+    match x, y with
+    | .integer i, .integer j => return .integer (i - j)
+    | _, _ => floatOperation f.globals.arithmetic .sub x y
   | .power a b => do
     let base ← eval f a
     let i ← eval f b >>= integralExponent
     match base with
     | .unit x => return .unit (fun u => x u * i)
-    | .finiteFloat x =>
-      guard f.globals.exactArithmetic
-      guard (0 < x)
-      return .finiteFloat (x ^ i)
+    | .finiteFloat x => return .finiteFloat (← f.globals.arithmetic.power x i)
     | _ => none
   | .attribute owner field => do
     let .object _ fields ← eval f owner | none
     fields field
+  | .sameIdentity a b => do
+    let .identity i ← eval f a | none
+    let .identity j ← eval f b | none
+    return .boolean (i == j)
+  | .methodArgs owner name args => do
+    let obj ← eval f owner
+    let .object tag _ := obj | none
+    let .list vs ← eval f args | none
+    f.globals.functionCall (tag ++ "." ++ name) (obj :: vs)
   | .isInstance x className => do
     let .object tag _ ← eval f x | none
     return .boolean (tag == className)
@@ -422,11 +426,21 @@ def initial (fn : Function) (args : List (Value K)) (globals : Globals K := {})
   | none => bound
   | some name => bound.bind name .dictRef
 
+/-- Convert floating scalar arguments at the call boundary. Consumers provide
+already encoded values inside opaque objects, containers and external callbacks. -/
+@[simp] def scalarInputs (model : Arithmetic) (args : List (Value K)) : Option (List (Value K)) :=
+  match model with
+  | .rounded round => args.mapM fun
+    | .finiteFloat x => Value.finiteFloat <$> round x
+    | v => some v
+  | _ => some args
+
 /-- Call with positional arguments, returning the value together with the frame
 that owns locally allocated objects. -/
 def call [DecidableEq K] (fn : Function) (args : List (Value K)) (globals : Globals K := {})
     (tableValues : K → Option (Value K) := fun _ => none) : Option (Value K × Frame K) := do
   guard (args.length = fn.params.length)
+  let args ← scalarInputs globals.arithmetic args
   let f ← exec fn.body (initial fn args globals tableValues)
   return (← eval f fn.result, f)
 

@@ -71,6 +71,8 @@ inductive Expr where
   | lookup (table key : Expr)
   | roundInt (arg : Expr)
   | truncateInt (arg : Expr)
+  | sameIdentity (left right : Expr)
+  | methodArgs (owner : Expr) (name : String) (args : Expr)
   | isNone (arg : Expr)
   | isStr (arg : Expr)
   | withoutKey (collection key : Expr)
