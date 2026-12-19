@@ -1,4 +1,5 @@
 import PythonFragment.Protected
+import PythonFragment.Classes
 
 /-! Reflect the function parsed from disk into a literal syntax tree. The
 extractor and source file are tracked inputs of this Lake library. -/
@@ -25,6 +26,16 @@ elab "pythonIntFromFile% " path:str name:str : term => do
 elab "pythonFromFile% " path:str name:str : term => do
   let json ← readSource "function" path.getString name.getString
   return toExpr (← Lean.ofExcept (fromJson? (α := Function) json))
+
+/-- Extract the initializer and instance methods of one plain Python class. -/
+elab "pythonClassFromFile% " path:str name:str : term => do
+  let json ← readSource "class" path.getString name.getString
+  return toExpr (← Lean.ofExcept (fromJson? (α := PlainClass) json))
+
+/-- Read a function with structured loops and early exits from production Python. -/
+elab "pythonFlowFromFile% " path:str name:str : term => do
+  let json ← readSource "flow" path.getString name.getString
+  return toExpr (← Lean.ofExcept (fromJson? (α := Flow.Function) json))
 
 /-- Reflect pure return paths that can catch ordinary Python exceptions. -/
 elab "pythonProtectedFromFile% " path:str name:str : term => do
