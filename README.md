@@ -9,7 +9,8 @@ To verify the core behavior of another library, start with the [philosophy](appr
 | Language | Status |
 | --- | --- |
 | [Python](python-lean/) | A Lake package for extracting and evaluating a supported fragment of Python. See the [range-sum tutorial](python-lean/example.md) or the [minimal list-length example](python-lean/examples/list-length/). |
-| Rust | Planned. |
+| [Rust](rust-lean/) | Source extraction for Rust arithmetic, enum dispatch, fallible control flow, collection loops and mutable receivers. |
+| [PyO3](pyo3-lean/) | Composition of Python calls and Rust bodies with explicit exception, receiver and array contracts. |
 
 The initial Python library was extracted from [MobsPy](https://github.com/ROBACON/mobspy/tree/06ae8a590b68bb2cefd9d737eebe3390b11aff04/lean/PythonFragment). It is designed for MobsPy, unit-jit and other projects verifying Python code.
 

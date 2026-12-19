@@ -1,0 +1,42 @@
+name = "pyO3Lean"
+version = "0.1.0"
+defaultTargets = ["PyO3"]
+testDriver = "CheckBridge"
+
+[[require]]
+name = "pythonLean"
+git = "https://github.com/BioDisCo/language-semantics.git"
+rev = "python-lean-v0.3.0"
+subDir = "python-lean"
+
+[[require]]
+name = "rustLean"
+path = "../rust-lean"
+
+[[input_file]]
+name = "typedPython"
+path = "PyO3/extract.py"
+text = true
+
+[[lean_lib]]
+name = "PyO3"
+needs = ["typedPython", "effectsPython", "controlPython"]
+
+[[input_file]]
+name = "pythonFixture"
+path = "tests/fixture.py"
+text = true
+
+[[lean_lib]]
+name = "CheckBridge"
+needs = ["pythonFixture"]
+
+[[input_file]]
+name = "effectsPython"
+path = "PyO3/effects.py"
+text = true
+
+[[input_file]]
+name = "controlPython"
+path = "PyO3/control.py"
+text = true

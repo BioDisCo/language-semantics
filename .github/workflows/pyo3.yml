@@ -1,0 +1,23 @@
+name: PyO3 semantics
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: leanprover/lean-action@v1
+        with:
+          lake-package-directory: pyo3-lean
+          auto-config: false
+          build: true
+          build-args: "--wfail CheckBridge"
+      - run: lake test
+        working-directory: pyo3-lean
