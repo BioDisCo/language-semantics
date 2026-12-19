@@ -1,0 +1,25 @@
+name: Rust semantics
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust-lean
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo fmt --manifest-path extractor/Cargo.toml --check
+      - run: cargo clippy --locked --manifest-path extractor/Cargo.toml -- -D warnings
+      - run: cargo test --locked --manifest-path extractor/Cargo.toml
+      - uses: leanprover/lean-action@v1
+        with:
+          lake-package-directory: rust-lean
+          auto-config: false
+          build: true
+          build-args: "--wfail"
+      - run: lake test
